@@ -1,0 +1,27 @@
+{
+ "episodes": 30,
+ "max_steps": 600,
+ "policies": {
+  "random": {
+   "name": "随机策略",
+   "mean_steps": 50.8,
+   "mean_eats": 24.2,
+   "survival_rate": 0.0,
+   "mean_energy": 0.0
+  },
+  "rule": {
+   "name": "人工规则",
+   "mean_steps": 159.9,
+   "mean_eats": 105.4,
+   "survival_rate": 0.0333,
+   "mean_energy": 2.7
+  },
+  "dqn": {
+   "name": "DQN 策略",
+   "mean_steps": 74.9,
+   "mean_eats": 56.13,
+   "survival_rate": 0.0,
+   "mean_energy": 0.0
+  }
+ }
+}

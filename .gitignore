@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+models/_smoke.pt
+results/_smoke*
+results/shot_*.png
+*.log
+.Pytest_cache/
+build/
+dist/

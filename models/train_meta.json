@@ -1,0 +1,9 @@
+{
+ "obs_dim": 78,
+ "params": 27785,
+ "episodes": 1200,
+ "steps": 500,
+ "best_avg50_reward": 263.034,
+ "seed": 42,
+ "train_seconds": 710.8
+}
