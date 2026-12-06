@@ -244,6 +244,7 @@ def build():
         doc.add_paragraph()
     for label, value in (('姓　　名', '李欣茹'), ('学　　号', '0241123826'),
                          ('专　　业', '电子信息类'), ('指导教师', '＿＿＿＿＿＿'),
+                         ('代码仓库', 'https://github.com/rr3848/EcoWorld'),
                          ('日　　期', '2026 年 12 月')):
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
