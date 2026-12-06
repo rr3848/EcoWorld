@@ -81,6 +81,27 @@ class TerrainRenderer:
         del pa
         return img
 
+    def _shore_foam(self, mask, color=(248, 250, 244), blur=4, lo=0.03, hi=0.30, alpha=200):
+        """只取羽化后 alpha 的窄带，得到贴着岸线的细浪花，而不是一圈雾。"""
+        h, w = mask.shape
+        small = pygame.Surface((w, h), pygame.SRCALPHA)
+        small.fill((0, 0, 0, 0))
+        for y, x in zip(*np.nonzero(mask)):
+            small.set_at((int(x), int(y)), (255, 255, 255, 255))
+        big = pygame.transform.smoothscale(small, (self.mw, self.mh))
+        a = pygame.surfarray.array_alpha(big).astype(np.float32) / 255.0
+        for _ in range(blur):
+            a = (a * 2 + np.roll(a, 1, 0) + np.roll(a, -1, 0)
+                 + np.roll(a, 1, 1) + np.roll(a, -1, 1)) / 6.0
+        band = ((a > lo) & (a < hi)).astype(np.float32)
+        band = (band + np.roll(band, 1, 0) + np.roll(band, -1, 1)) / 3.0
+        img = pygame.Surface((self.mw, self.mh), pygame.SRCALPHA)
+        img.fill((color[0], color[1], color[2], 255))
+        pa = pygame.surfarray.pixels_alpha(img)
+        pa[:] = np.clip(band * alpha, 0, 255).astype(np.uint8)
+        del pa
+        return img
+
     # ---------- 底图 ----------
     def _build_base(self):
         w, h = self.mw, self.mh
@@ -99,15 +120,78 @@ class TerrainRenderer:
         base.blit(g, (0, 0), special_flags=pygame.BLEND_MULT)
         return base
 
+    def _lakes(self):
+        """复现 environment 里的三次椭圆抽样，用于矢量绘制平滑湖岸。"""
+        cfg = self.cfg
+        w, h = cfg.grid_w, cfg.grid_h
+        rng = np.random.default_rng(cfg.seed + 7)
+        lakes = []
+        for _ in range(3):
+            cx = int(rng.integers(w // 5, w * 4 // 5))
+            cy = int(rng.integers(h // 5, h * 4 // 5))
+            rx = int(rng.integers(3, max(4, w // 8)))
+            ry = int(rng.integers(2, max(3, h // 8)))
+            lakes.append((cx, cy, rx, ry))
+        return lakes
+
     def _build_water_layers(self):
-        env = self.sim.env
-        water = env.terrain == WATER
+        """连续距离场绘制湖体：多湖重叠自然合并，不会出现内圈描边。"""
+        t = self.t
+        lakes = self._lakes()
+        W, H = self.mw, self.mh
+        X, Y = np.meshgrid(np.arange(W, dtype=np.float32) + 0.5,
+                           np.arange(H, dtype=np.float32) + 0.5)
+        s = np.full((H, W), 9.0, dtype=np.float32)
+        scale = np.full((H, W), 9.0, dtype=np.float32)
+        for i, (cx, cy, rx, ry) in enumerate(lakes):
+            ax = max(3.0, rx * t)
+            ay = max(2.5, ry * t)
+            dx = (X - (cx * t + t / 2.0)) / ax
+            dy = (Y - (cy * t + t / 2.0)) / ay
+            th = np.arctan2(dy, dx)
+            k = 1 + 0.07 * np.sin(3 * th + i * 1.7) + 0.045 * np.sin(5 * th + i * 2.9)
+            r = np.sqrt(dx * dx + dy * dy) / k
+            closer = r < s
+            s = np.where(closer, r, s)
+            scale = np.where(closer, (ax + ay) * 0.5, scale)
+        d = (s - 1.0) * scale          # 到岸线的像素距离，水下为负
+
+        def band(lo, hi, color, feather=1.5, alpha=255):
+            a = np.clip((d - lo) / feather, 0, 1) * np.clip((hi - d) / feather, 0, 1)
+            arr = np.zeros((H, W, 4), dtype=np.uint8)
+            arr[..., 0], arr[..., 1], arr[..., 2] = color
+            arr[..., 3] = (a * alpha).astype(np.uint8)
+            return pygame.image.frombuffer(arr.tobytes(), (W, H), "RGBA").convert_alpha()
+
         layers = {}
-        layers["sand"] = self._blurred_mask(_dilate(water, 2), C_SAND, blur=12, alpha=210)
-        layers["edge"] = self._blurred_mask(_dilate(water, 1), C_WATER_EDGE, blur=18, alpha=200)
-        layers["mid"] = self._blurred_mask(water, C_WATER_MID, blur=11, alpha=245)
-        layers["deep"] = self._blurred_mask(water & _dilate(~water, 3), C_WATER_DEEP, blur=9, alpha=250)
+        layers["sand"] = band(0.4, 15.0, C_SAND, 2.0, 240)
+        layers["edge"] = band(-2.8, 0.6, C_WATER_EDGE, 2.0, 255)
+        layers["mid"] = band(-7.2, -2.4, C_WATER_MID, 2.4, 255)
+        layers["deep"] = band(-80.0, -6.8, C_WATER_DEEP, 3.2, 255)
+        layers["ripple"] = self._ripples(lakes, t, d)
+        layers["foam"] = band(-4.6, -1.8, (250, 252, 246), 1.0, 200)
         return layers
+
+    def _ripples(self, lakes, t, d):
+        H, W = self.mh, self.mw
+        surf = pygame.Surface((W, H), pygame.SRCALPHA)
+        surf.fill((0, 0, 0, 0))
+        rng = np.random.default_rng(self.cfg.seed + 91)
+        for cx, cy, rx, ry in lakes:
+            for _ in range(int(rx * ry * 1.4) + 8):
+                ang = rng.uniform(0, 2 * np.pi)
+                rad = np.sqrt(rng.uniform(0, 0.72))
+                px = cx * t + t // 2 + np.cos(ang) * rad * (rx * t - 5)
+                py = cy * t + t // 2 + np.sin(ang) * rad * (ry * t - 4)
+                w = int(rng.integers(6, 12))
+                pygame.draw.arc(surf, (208, 240, 236, 115),
+                                pygame.Rect(int(px), int(py), w, 3), 0.2, 2.9, 1)
+        a = np.clip((-d - 1.5) / 2.0, 0, 1)
+        arr = np.zeros((H, W, 4), dtype=np.uint8)
+        arr[..., 3] = (a * 255).astype(np.uint8)
+        mask = pygame.image.frombuffer(arr.tobytes(), (W, H), "RGBA").convert_alpha()
+        surf.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        return surf
 
     def _build_corner_mask(self, radius=18):
         mask = pygame.Surface((self.mw, self.mh), pygame.SRCALPHA)
@@ -203,9 +287,12 @@ class TerrainRenderer:
     def _draw_bush(self, surf, cx, cy, rng):
         r = int(rng.integers(4, 7))
         pygame.draw.ellipse(surf, (26, 44, 28, 38), (cx - r, cy + r // 2, r * 2, int(r * 0.7)))
-        pygame.draw.circle(surf, (44, 82, 46), (cx, cy + 1), r)
-        pygame.draw.circle(surf, (62, 106, 54), (cx - 1, cy), r - 1)
-        pygame.draw.circle(surf, (88, 134, 68), (cx - r // 2, cy - r // 2), max(1, r // 2))
+        # 深色描边，让灌木有剪影感
+        pygame.draw.circle(surf, (28, 56, 34), (cx, cy + 1), r + 1)
+        pygame.draw.circle(surf, (54, 96, 50), (cx, cy + 1), r)
+        pygame.draw.circle(surf, (74, 122, 60), (cx - 1, cy), r - 1)
+        pygame.draw.circle(surf, (100, 146, 74), (cx - r // 2, cy - r // 2), max(1, r // 2))
+        pygame.draw.circle(surf, (128, 172, 92), (cx - r // 2 - 1, cy - r // 2 - 1), max(1, r // 4))
 
     # ---------- 每帧合成 ----------
     def render(self, sim, arrows=None):
@@ -228,7 +315,7 @@ class TerrainRenderer:
                 small.set_at((x, y), (col[0], col[1], col[2], 255))
         canvas.blit(pygame.transform.smoothscale(small, (self.mw, self.mh)), (0, 0))
 
-        for key in ("sand", "edge", "mid", "deep"):
+        for key in ("sand", "edge", "mid", "deep", "ripple", "foam"):
             canvas.blit(self.layers[key], (0, 0))
         canvas.blit(self.decor, (0, 0))
 
@@ -255,49 +342,71 @@ class TerrainRenderer:
             pygame.draw.circle(canvas, col, (int(end[0]), int(end[1])), 2)
 
 
-# ---------------- 动物精灵 ----------------
-def _shadow(surf, cx, cy, w, h, alpha=48):
+# ---------------- 动物精灵（侧面插画风） ----------------
+def _shadow(surf, cx, cy, w, h, alpha=46):
     sh = pygame.Surface((w, h), pygame.SRCALPHA)
     pygame.draw.ellipse(sh, (18, 32, 22, alpha), sh.get_rect())
     surf.blit(sh, (cx - w // 2, cy - h // 2 + 3))
 
 
 def draw_rabbit(surf, cx, cy, ai=False):
-    body = (250, 247, 238)
-    edge = (128, 118, 100)
-    _shadow(surf, cx, cy + 4, 15, 7)
+    """朝右的侧视兔子：奶油色身体 + 深色描边 + 竖耳。"""
+    body = (248, 244, 232)
+    shade = (218, 210, 190)
+    edge = (74, 66, 56)
+    _shadow(surf, cx, cy + 6, 20, 8)
     if ai:
-        ring = pygame.Surface((30, 30), pygame.SRCALPHA)
-        pygame.draw.circle(ring, (255, 210, 96, 46), (15, 15), 14)
-        pygame.draw.circle(ring, (255, 214, 110, 215), (15, 15), 14, 2)
-        surf.blit(ring, (cx - 15, cy - 17))
-    # 耳朵
-    for dx in (-5, 1):
-        pygame.draw.ellipse(surf, edge, (cx + dx, cy - 11, 5, 13))
-        pygame.draw.ellipse(surf, body, (cx + dx + 1, cy - 10, 3, 11))
+        ring = pygame.Surface((34, 34), pygame.SRCALPHA)
+        pygame.draw.circle(ring, (255, 206, 92, 40), (17, 17), 16)
+        pygame.draw.circle(ring, (255, 210, 100, 210), (17, 17), 16, 2)
+        surf.blit(ring, (cx - 17, cy - 19))
+    # 后腿与尾巴
+    pygame.draw.circle(surf, edge, (cx - 8, cy + 3), 4)
+    pygame.draw.circle(surf, body, (cx - 8, cy + 3), 3)
     # 身体
-    pygame.draw.ellipse(surf, edge, (cx - 7, cy - 5, 14, 11))
-    pygame.draw.ellipse(surf, body, (cx - 6, cy - 4, 12, 9))
+    pygame.draw.ellipse(surf, edge, (cx - 8, cy - 4, 15, 12))
+    pygame.draw.ellipse(surf, body, (cx - 7, cy - 3, 13, 10))
+    pygame.draw.ellipse(surf, shade, (cx - 5, cy + 2, 10, 5))
     # 头
-    pygame.draw.circle(surf, edge, (cx + 2, cy - 3), 4)
-    pygame.draw.circle(surf, body, (cx + 2, cy - 3), 3)
-    # 尾巴、眼
-    pygame.draw.circle(surf, (255, 255, 255), (cx - 7, cy + 1), 2)
-    pygame.draw.circle(surf, (60, 54, 46), (cx + 3, cy - 4), 1)
+    pygame.draw.circle(surf, edge, (cx + 5, cy - 3), 5)
+    pygame.draw.circle(surf, body, (cx + 5, cy - 3), 4)
+    # 两只竖耳（一前一后）
+    pygame.draw.polygon(surf, edge, [(cx + 1, cy - 6), (cx + 2, cy - 15), (cx + 5, cy - 6)])
+    pygame.draw.polygon(surf, body, [(cx + 2, cy - 7), (cx + 3, cy - 13), (cx + 4.6, cy - 7)])
+    pygame.draw.polygon(surf, edge, [(cx + 5, cy - 6), (cx + 8, cy - 14), (cx + 9, cy - 5)])
+    pygame.draw.polygon(surf, body, [(cx + 5.8, cy - 6.5), (cx + 7.6, cy - 12), (cx + 8.3, cy - 6)])
+    # 前腿、眼、鼻
+    pygame.draw.line(surf, edge, (cx + 4, cy + 6), (cx + 5, cy + 9), 2)
+    pygame.draw.circle(surf, (40, 34, 30), (cx + 7, cy - 4), 1)
+    pygame.draw.circle(surf, (206, 150, 150), (cx + 9, cy - 2), 1)
 
 
 def draw_fox(surf, cx, cy):
-    fur = (216, 122, 58)
-    fur_dark = (178, 90, 42)
-    edge = (122, 64, 34)
-    _shadow(surf, cx, cy + 4, 17, 8)
-    pygame.draw.polygon(surf, fur_dark, [(cx - 5, cy + 2), (cx - 14, cy - 2), (cx - 7, cy + 6)])
-    pygame.draw.circle(surf, (248, 242, 228), (cx - 13, cy - 2), 2)
-    pygame.draw.ellipse(surf, edge, (cx - 8, cy - 4, 16, 10))
-    pygame.draw.ellipse(surf, fur, (cx - 7, cy - 3, 14, 8))
-    pygame.draw.polygon(surf, edge, [(cx + 2, cy - 10), (cx + 6, cy - 2), (cx - 2, cy - 2)])
-    pygame.draw.polygon(surf, fur, [(cx + 2, cy - 8), (cx + 5, cy - 2), (cx - 1, cy - 2)])
-    pygame.draw.circle(surf, fur, (cx + 1, cy - 2), 4)
-    pygame.draw.circle(surf, edge, (cx + 1, cy - 2), 4, 1)
-    pygame.draw.circle(surf, (250, 246, 236), (cx + 2, cy + 1), 2)
-    pygame.draw.circle(surf, (52, 38, 28), (cx + 3, cy - 3), 1)
+    """朝右的侧视狐狸：橙色身体、白胸白尾尖、蓬松大尾巴。"""
+    fur = (214, 120, 56)
+    dark = (170, 84, 40)
+    cream = (248, 240, 224)
+    edge = (66, 42, 28)
+    _shadow(surf, cx, cy + 6, 24, 9)
+    # 尾巴（向左甩，尾尖白）
+    pygame.draw.polygon(surf, edge, [(cx - 7, cy + 1), (cx - 18, cy - 3), (cx - 15, cy + 3), (cx - 7, cy + 6)])
+    pygame.draw.polygon(surf, fur, [(cx - 7, cy + 2), (cx - 16, cy - 1), (cx - 14, cy + 2), (cx - 7, cy + 5)])
+    pygame.draw.circle(surf, cream, (cx - 15, cy), 3)
+    # 身体
+    pygame.draw.ellipse(surf, edge, (cx - 8, cy - 4, 16, 12))
+    pygame.draw.ellipse(surf, fur, (cx - 7, cy - 3, 14, 10))
+    pygame.draw.ellipse(surf, cream, (cx - 2, cy + 1, 8, 6))
+    # 脖子与头
+    pygame.draw.polygon(surf, edge, [(cx + 3, cy - 5), (cx + 11, cy - 3), (cx + 11, cy + 2), (cx + 3, cy + 3)])
+    pygame.draw.polygon(surf, fur, [(cx + 3, cy - 4), (cx + 10, cy - 2), (cx + 10, cy + 2), (cx + 3, cy + 2)])
+    # 耳朵
+    pygame.draw.polygon(surf, edge, [(cx + 3, cy - 7), (cx + 5, cy - 13), (cx + 8, cy - 6)])
+    pygame.draw.polygon(surf, fur, [(cx + 4, cy - 7), (cx + 5.4, cy - 11), (cx + 7, cy - 6)])
+    pygame.draw.polygon(surf, edge, [(cx + 7, cy - 6), (cx + 10, cy - 11), (cx + 11, cy - 5)])
+    pygame.draw.polygon(surf, dark, [(cx + 8, cy - 6), (cx + 9.6, cy - 9.6), (cx + 10.4, cy - 5)])
+    # 眼与鼻尖
+    pygame.draw.circle(surf, (34, 26, 22), (cx + 7, cy - 3), 1)
+    pygame.draw.circle(surf, (34, 26, 22), (cx + 11, cy - 1), 1)
+    # 腿
+    pygame.draw.line(surf, edge, (cx + 1, cy + 6), (cx + 1, cy + 10), 2)
+    pygame.draw.line(surf, edge, (cx + 6, cy + 6), (cx + 6, cy + 10), 2)
