@@ -7,4 +7,4 @@ results/shot_*.png
 *.log
 .Pytest_cache/
 build/
-dist/
+dist/*.err

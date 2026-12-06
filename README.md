@@ -41,6 +41,19 @@ python app.py
 
 界面操作：`空格` 暂停 / `↑↓` 调速 / `T` 切换 AI 与规则 / `Q` 显示 Q 值 / `R` 重置 / `ESC` 退出。
 
+### 交付物索引
+
+| 交付物 | 位置 |
+| --- | --- |
+| 项目报告（Word / PDF） | `docs/ECO_WORLD项目报告.docx`、`docs/ECO_WORLD项目报告.pdf` |
+| 完整代码 | 本仓库（生态、DQN、界面、实验、自测） |
+| 训练权重 | `models/dqn_rabbit.pt`（交付模型）、`models/dqn_rabbit_v2.pt`（续训对照，未采用） |
+| 演示视频 | `results/demo.mp4`（20 s 无头逐帧录制，3 倍速） |
+| 演示脚本（口头讲解用） | `docs/demo_script.md` |
+| 界面截图 | `results/ui_main.png`、`results/ui_early.png` |
+| 实验图表 | `results/fig_train_curve.png`、`fig_policy_compare.png`、`fig_pops.png`、`fig_predation.png` |
+| 原始数据 | `results/train_log.csv`、`eval_summary.json`、`exp_ecology.json` |
+
 ## 3. 目录结构
 
 ```
