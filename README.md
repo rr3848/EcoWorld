@@ -58,7 +58,8 @@ python app.py
 
 ```
 EcoWorld/
-├── app.py                  # pygame 主界面
+├── app.py                  # pygame 主界面（卡片式面板、可点击控制台）
+├── render.py               # 地图渲染：羽化水体、草地插值、树木/石头精灵
 ├── config.py               # 全部可调参数
 ├── ecosystem/
 │   ├── environment.py      # 地形、季节、空间查询
